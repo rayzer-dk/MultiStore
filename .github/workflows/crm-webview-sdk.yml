@@ -1,0 +1,50 @@
+name: CRM WebView2 SDK
+on:
+  push:
+    branches: [crm-native-qa-1.9.4]
+permissions:
+  contents: read
+jobs:
+  sdk:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Fetch official SDK and verify signatures
+        shell: pwsh
+        run: |
+          $v='1.0.2903.40'
+          $url="https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$v/microsoft.web.webview2.$v.nupkg"
+          Invoke-WebRequest $url -OutFile sdk.zip
+          Expand-Archive sdk.zip -DestinationPath sdk
+          $dll=Get-ChildItem sdk -Recurse -Filter WebView2Loader.dll | Where-Object { $_.FullName -match '[\\/]x64[\\/]WebView2Loader.dll$' -or $_.FullName -match '[\\/]win-x64[\\/]native[\\/]WebView2Loader.dll$' } | Select-Object -First 1
+          if (!$dll) { throw 'Official x64 loader not found' }
+          $sig=Get-AuthenticodeSignature $dll.FullName
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Microsoft') { throw "Invalid loader signature: $($sig.Status)" }
+          mkdir out
+          Copy-Item $dll.FullName out/WebView2Loader.dll
+          Get-ChildItem sdk -File | Where-Object { $_.Name -match 'license|notice|redist' } | Copy-Item -Destination out
+          @("SDK=$v","Source=$url","Signature=$($sig.Status)","Signer=$($sig.SignerCertificate.Subject)","SHA256=$((Get-FileHash out/WebView2Loader.dll).Hash)") | Set-Content out/SDK-SOURCE.txt
+          Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class WV2Check {
+            [DllImport("kernel32", SetLastError=true, CharSet=CharSet.Unicode)] public static extern IntPtr LoadLibrary(string path);
+            [DllImport("kernel32", CharSet=CharSet.Ansi)] public static extern IntPtr GetProcAddress(IntPtr h, string name);
+            [UnmanagedFunctionPointer(CallingConvention.StdCall, CharSet=CharSet.Unicode)] public delegate int GetVersion(IntPtr folder, out IntPtr version);
+          }
+          '@
+          $h=[WV2Check]::LoadLibrary((Resolve-Path out/WebView2Loader.dll).Path)
+          if ($h -eq [IntPtr]::Zero) { throw 'Cannot load official DLL' }
+          $p=[WV2Check]::GetProcAddress($h,'GetAvailableCoreWebView2BrowserVersionString')
+          if ($p -eq [IntPtr]::Zero) { throw 'Missing runtime query export' }
+          $api=[Runtime.InteropServices.Marshal]::GetDelegateForFunctionPointer($p,[type][WV2Check+GetVersion])
+          $version=[IntPtr]::Zero
+          $hr=$api.Invoke([IntPtr]::Zero,[ref]$version)
+          if ($hr -lt 0 -or $version -eq [IntPtr]::Zero) { throw "WebView2 runtime unavailable: $hr" }
+          $runtime=[Runtime.InteropServices.Marshal]::PtrToStringUni($version)
+          [Runtime.InteropServices.Marshal]::FreeCoTaskMem($version)
+          "Windows runtime query successful: $runtime" | Add-Content out/SDK-SOURCE.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: crm-webview2-sdk-x64
+          path: out
