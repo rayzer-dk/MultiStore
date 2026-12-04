@@ -1,0 +1,44 @@
+name: CRM visual dependencies
+on:
+  push:
+    branches: [crm-visual-build-1.9.3]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install pinned dependencies
+        run: |
+          mkdir -p visual-build
+          cd visual-build
+          npm init -y
+          npm install --save-exact vite@7.2.2 typescript@5.8.3 motion@12.23.24 echarts@6.0.0 --no-audit --no-fund
+      - name: Bundle library exports
+        run: |
+          cd visual-build
+          cat > entry.ts <<'EOF'
+          export { animate } from 'motion';
+          export { init, use } from 'echarts/core';
+          export { BarChart } from 'echarts/charts';
+          export { GridComponent, TooltipComponent } from 'echarts/components';
+          export { CanvasRenderer } from 'echarts/renderers';
+          EOF
+          cat > vite.config.mjs <<'EOF'
+          import { defineConfig } from 'vite';
+          export default defineConfig({build:{lib:{entry:'entry.ts',formats:['es'],fileName:()=> 'visual-libs.js'},target:'es2022',sourcemap:false}});
+          EOF
+          npx vite build
+          cp package-lock.json dist/
+          mkdir -p dist/licenses
+          for package in motion motion-dom motion-utils echarts zrender tslib; do
+            if [ -f "node_modules/$package/LICENSE" ]; then cp "node_modules/$package/LICENSE" "dist/licenses/$package.txt"; fi
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: crm-visual-libs
+          path: visual-build/dist
