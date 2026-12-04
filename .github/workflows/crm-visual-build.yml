@@ -42,3 +42,11 @@ jobs:
         with:
           name: crm-visual-libs
           path: visual-build/dist
+      - name: Package Linux x64 build toolchain
+        run: |
+          tar -czf crm-build-toolchain-linux.tar.gz -C visual-build node_modules package-lock.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: crm-build-toolchain-linux
+          path: crm-build-toolchain-linux.tar.gz
+          retention-days: 7
