@@ -30,13 +30,13 @@ jobs:
           EOF
           cat > vite.config.mjs <<'EOF'
           import { defineConfig } from 'vite';
-          export default defineConfig({build:{lib:{entry:'entry.ts',formats:['es'],fileName:()=> 'visual-libs.js'},target:'es2022',sourcemap:false}});
+          export default defineConfig({define:{'process.env.NODE_ENV':JSON.stringify('production')},build:{lib:{entry:'entry.ts',formats:['es'],fileName:()=> 'visual-libs.js'},target:'es2022',sourcemap:false,minify:'esbuild'}});
           EOF
           npx vite build
           cp package-lock.json dist/
           mkdir -p dist/licenses
           for package in motion motion-dom motion-utils echarts zrender tslib; do
-            if [ -f "node_modules/$package/LICENSE" ]; then cp "node_modules/$package/LICENSE" "dist/licenses/$package.txt"; fi
+            for license in LICENSE LICENSE.md LICENSE.txt; do if [ -f "node_modules/$package/$license" ]; then cp "node_modules/$package/$license" "dist/licenses/$package.txt"; break; fi; done
           done
       - uses: actions/upload-artifact@v4
         with:
