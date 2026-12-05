@@ -1,122 +1,82 @@
-name: MultiStore Windows CI
-
+name: CRM_gontagro Windows CI
 on:
   push:
-    paths:
-      - 'incoming/MultiStore_CRM_source.zip'
+    branches: [crm-windows-ci-2.0.1]
+    paths: ['incoming/CRM_gontagro_source.zip']
   workflow_dispatch:
-
 permissions:
   contents: read
-
-concurrency:
-  group: multistore-ci-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   windows:
     runs-on: windows-2022
     timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.16.0'
       - uses: actions/setup-go@v5
         with:
           go-version: '1.23.x'
           cache: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '8.0.x'
       - name: Extract reviewed source
-        shell: pwsh
         run: |
-          Expand-Archive incoming/MultiStore_CRM_source.zip work
-          if (!(Test-Path work/source/go.mod)) { throw 'Source archive layout is invalid' }
-      - name: Go tests on Windows
-        working-directory: work/source
-        run: go test -v ./...
-      - name: Build and test native WebView2 and Vite
-        working-directory: work/source
-        shell: pwsh
-        run: ./Build-Native.ps1
-      - name: Install Playwright browser
+          if (!(Test-Path incoming/CRM_gontagro_source.zip)) { throw 'Upload the data-free CRM_gontagro source ZIP first.' }
+          Expand-Archive incoming/CRM_gontagro_source.zip work
+          if (!(Test-Path work/app/package-lock.json) -or !(Test-Path work/desktop-src/build_payload.py)) { throw 'Invalid source layout' }
+          if (Test-Path work/app/data) { throw 'Production data is forbidden' }
+      - name: Rebuild UI and typed modules
+        working-directory: work/app
         run: |
-          python -m pip install playwright
-          python -m playwright install chromium
-      - name: Browser regression with mocked API
-        run: python work/tests/test_ui.py
-      - name: Real local HTTP and Vite smoke test
-        working-directory: work/source
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Remove-Item node_modules -Recurse -Force
+      - name: Node regression tests
+        working-directory: work
+        run: |
+          $tests = @(Get-ChildItem tests -Filter '*.test.mjs' | ForEach-Object { $_.FullName })
+          node --test @tests
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build native host and test executable
+        working-directory: work/desktop-src
         env:
-          CRM_BROWSER_SMOKE: '1'
-        run: go test -v -run '^TestLiveBrowser
-        shell: pwsh
+          GO111MODULE: 'off'
+          CGO_ENABLED: '0'
+          GOARCH: amd64
         run: |
-          Copy-Item work/source/native-release/MultiStore_CRM.exe work/MultiStore_CRM.exe
-          python work/source/verify_icon.py
-          if ($LASTEXITCODE -ne 0) { throw 'PE resource validation failed' }
-      - name: Package tested build
-        shell: pwsh
+          python build_payload.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go test -v .
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go build -trimpath '-ldflags=-s -w -H=windowsgui' -o ../CRM_gontagro.exe .
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python fix_pe_resources.py ../CRM_gontagro.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go test -c -tags crm_native_smoke -o ../tools/CRM_gontagro_native_QA.exe .
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python fix_pe_resources.py ../tools/CRM_gontagro_native_QA.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Real native windows and tray test
+        working-directory: work/desktop-src
         run: |
-          $version = (Get-Content work/source/package.json | ConvertFrom-Json).version
-          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid version' }
-          Copy-Item work/tests -Destination work/source/native-release/tests -Recurse
-          Copy-Item work/connector -Destination work/source/native-release/connector -Recurse
-          Copy-Item incoming/MultiStore_CRM_source.zip -Destination work/source/native-release/MultiStore_CRM_source.zip
-          Compress-Archive -Path work/source/native-release/* -DestinationPath "MultiStore_CRM_v${version}_Windows_x64.zip"
+          & ../tools/CRM_gontagro_native_QA.exe -test.v -test.run '^TestNative' -test.timeout 90s 2>&1 | Tee-Object -FilePath ../native-qa-result.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CRM-native-QA-log
+          path: work/native-qa-result.txt
+          if-no-files-found: warn
       - uses: actions/upload-artifact@v4
         with:
-          name: MultiStore-native-Windows-x64
-          path: MultiStore_CRM_v*_Windows_x64.zip
+          name: CRM-tested-Windows-exe
+          path: work/CRM_gontagro.exe
           if-no-files-found: error
-  connector:
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        php: ['8.1', '8.2', '8.3', '8.4', '8.5']
-    steps:
-      - uses: actions/checkout@v4
-      - uses: shivammathur/setup-php@v2
-        with:
-          php-version: ${{ matrix.php }}
-          coverage: none
-      - run: unzip -q incoming/MultiStore_CRM_source.zip -d work
-      - run: find work/connector -name '*.php' -print0 | xargs -0 -n1 php -l
-      - run: php work/tests/test_connector.php
- .
-      - name: Verify executable icon
-        shell: pwsh
-        run: |
-          Copy-Item work/source/native-release/MultiStore_CRM.exe work/MultiStore_CRM.exe
-          python work/source/verify_icon.py
-          if ($LASTEXITCODE -ne 0) { throw 'PE resource validation failed' }
-      - name: Package tested build
-        shell: pwsh
-        run: |
-          $version = (Get-Content work/source/package.json | ConvertFrom-Json).version
-          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid version' }
-          Compress-Archive -Path work/source/native-release/* -DestinationPath "MultiStore_CRM_v${version}_Windows_x64.zip"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: MultiStore-native-Windows-x64
-          path: MultiStore_CRM_v*_Windows_x64.zip
-          if-no-files-found: error
-  connector:
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        php: ['8.1', '8.2', '8.3', '8.4', '8.5']
-    steps:
-      - uses: actions/checkout@v4
-      - uses: shivammathur/setup-php@v2
-        with:
-          php-version: ${{ matrix.php }}
-          coverage: none
-      - run: unzip -q incoming/MultiStore_CRM_source.zip -d work
-      - run: find work/connector -name '*.php' -print0 | xargs -0 -n1 php -l
-      - run: php work/tests/test_connector.php
